@@ -49,14 +49,20 @@ public sealed class TtmlLayoutTests
         Assert.Equal(0, lyrics.Pages[0].ShowFromSeconds);
     }
 
+    // The words' width depends on the display's fonts, so it is never guessed: the box runs the
+    // width of the page inside its margins and the display centres the words in it.
     [Fact]
-    public void ARow_IsCentred_InAFixedBounds()
+    public void ARow_IsCentredByAlignment_InAFullWidthBox()
     {
-        var lyrics = TtmlLayout.Lay(Lines((1, 2, "hello")))!;
-        var box = lyrics.Pages[0].Lines[0].Position!;
+        var lyrics = TtmlLayout.Lay(Lines((1, 2, "hi"), (3, 4, "a much, much longer row of words")))!;
 
         Assert.Equal(new(0, 0, 640, 360), lyrics.Bounds);
-        Assert.Equal(lyrics.Bounds.Width / 2, box.X + box.Width / 2, 6);
+        Assert.All(lyrics.Pages.Select(p => p.Lines[0]), line =>
+        {
+            Assert.Equal(LyricAlignment.Center, line.Alignment);
+            Assert.Equal(20, line.Position!.X, 6);
+            Assert.Equal(600, line.Position.Width, 6);
+        });
     }
 
     [Fact]

@@ -43,7 +43,8 @@ without the plugin.
 
 ## Layout
 
-Two rolling lines, centred, the same as the LRC plugin: each row appears up to four seconds early in the top or bottom
+Two rolling lines, centred (each line's box runs the screen's width and KHost centres the words in it, so nothing
+guesses how wide they draw): each row appears up to four seconds early in the top or bottom
 slot in turn, and goes half a second after its last word. A count-in bar is shown before any silence of eight seconds
 or more.
 
