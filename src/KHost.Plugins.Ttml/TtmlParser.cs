@@ -2,24 +2,24 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using KHost.Abstractions.Models;
+using KHost.Common.Lyrics;
 
 namespace KHost.Plugins.Ttml;
 
-/// <summary>One syllable as the file times it.</summary>
-/// <param name="StartSeconds">When it is sung.</param>
-/// <param name="EndSeconds">When it is done.</param>
-/// <param name="Text">The syllable, carrying the space before it when it starts a word.</param>
-internal sealed record TtmlSyllable(double StartSeconds, double EndSeconds, string Text);
-
 /// <summary>One row of words on the screen: a whole <c>p</c>, or the part of one between
 /// <c>br</c>s.</summary>
-/// <param name="Syllables">In reading order, never empty.</param>
+/// <param name="Syllables">The lead words, in reading order, never empty.</param>
 /// <param name="Voice">Who sings it, when the file says.</param>
-internal sealed record TtmlLine(IReadOnlyList<TtmlSyllable> Syllables, string? Voice)
+/// <param name="Background">The background vocals sung with it (<c>ttm:role="x-bg"</c>), in
+/// brackets, as a line of their own; null when there are none.</param>
+internal sealed record TtmlLine(IReadOnlyList<LyricSyllable> Syllables, string? Voice, IReadOnlyList<LyricSyllable>? Background = null)
 {
-    public double StartSeconds => Syllables.Min(s => s.StartSeconds);
+    /// <summary>When its first word is sung, lead or background.</summary>
+    public double StartSeconds => Syllables.Concat(Background ?? []).Min(s => s.StartSeconds);
 
-    public double EndSeconds => Syllables.Max(s => s.EndSeconds);
+    /// <summary>When its last word is done, lead or background.</summary>
+    public double EndSeconds => Syllables.Concat(Background ?? []).Max(s => s.EndSeconds);
 }
 
 /// <summary>What a TTML file says: its sung rows, in time order.</summary>
@@ -28,19 +28,23 @@ internal sealed record TtmlDocument(IReadOnlyList<TtmlLine> Lines, bool HasWordT
 /// <summary>Reads W3C TTML (and its older DFXP name), including Apple Music's word-timed files.</summary>
 /// <remarks>
 /// <list type="bullet">
-/// <item>Files marked <c>itunes:timing</c> (Apple Music's) carry absolute times throughout and
-/// are read that way. Otherwise timing follows the specification's containers: a child's <c>begin</c> and <c>end</c> are
+/// <item>Timing follows the specification's containers: a child's <c>begin</c> and <c>end</c> are
 /// relative to its parent's begin (<c>par</c>, the default) or to the end of the sibling before it
 /// (<c>timeContainer="seq"</c>); <c>dur</c> gives an end from a begin; an element with no end
-/// ends with its last child; a child never outlasts a parent that states an end.</item>
+/// ends with its last child; a child never outlasts a parent that states an end. Apple Music's
+/// files, and the AMLL database's built like them, write absolute times at every level instead,
+/// each element's standing on its own (a child may run past its parent's end);
+/// <see cref="ReadsAbsolute"/> says how a document is told apart.</item>
 /// <item>A <c>p</c> with timed spans is sung word by word (or syllable by syllable); one without
 /// has its words spread across its own time by length. Spans separated by white space are
 /// separate words, spans touching each other are parts of one word.</item>
 /// <item><c>br</c> ends a row; each row is shown as a line of its own.</item>
 /// <item><c>ttm:agent</c> on a <c>p</c> (or the <c>div</c>/<c>body</c> around it) names the
 /// singer, through the <c>ttm:agent</c> elements in the head when they carry a name.</item>
-/// <item>Spans with <c>ttm:role="x-bg"</c> (Apple's background vocals) are sung in the line, in
-/// brackets. <c>x-translation</c> and <c>x-roman</c> spans are not sung words and are dropped.</item>
+/// <item>Spans with <c>ttm:role="x-bg"</c> (Apple's background vocals) are a line of their own
+/// beside the lead's, in brackets: they overlap the lead in time, so in the same line they would
+/// light out of order. A line timed only as a whole keeps them in place, in brackets.
+/// <c>x-translation</c> and <c>x-roman</c> spans are not sung words and are dropped.</item>
 /// </list>
 /// Nothing here throws on a bad file: DOCTYPEs are refused, nothing external is fetched, and
 /// anything unreadable gives null.
@@ -131,16 +135,71 @@ internal static partial class TtmlParser
         var clock = TtmlTime.ClockOf(root);
         var agents = AgentNames(root);
 
-        // Apple Music marks its files with itunes:timing, and writes every time on the song's own
-        // clock, even inside a div or p that has a begin: read to the specification those would
-        // all land late by their parents' begins.
-        var absolute = root.Attributes().Any(a => a.Name.LocalName == "timing" && a.Name.NamespaceName.Contains("music.apple.com", StringComparison.OrdinalIgnoreCase));
-
         var paragraphs = new List<Paragraph>();
         if (root.Elements().FirstOrDefault(e => e.Name.LocalName == "body") is { } body)
-            Collect(Resolve(body, 0, null, null, clock, absolute, 0), null, agents, paragraphs);
+            Collect(ResolveBody(root, body, clock), null, agents, paragraphs);
 
         return Finish(paragraphs);
+    }
+
+    // ---- Absolute or parent-relative ----------------------------------------------------
+
+    private const string AppleNamespace = "music.apple.com";
+
+    /// <summary>The AMLL TTML tool's namespace (<c>http://www.example.com/ns/amll</c>).</summary>
+    private const string AmllNamespace = "/ns/amll";
+
+    /// <summary>Rounding in the files' millisecond times, never a misfit.</summary>
+    private const double FitTolerance = 0.001;
+
+    /// <summary>How many timed elements fall outside their parent when read one way.</summary>
+    private sealed class Fit
+    {
+        public int Misfits { get; set; }
+    }
+
+    /// <summary>The body with its times read the way the document means them.</summary>
+    private static Node ResolveBody(XElement root, XElement body, TtmlClock clock)
+    {
+        if (Marked(root)) return Resolve(body, 0, null, null, clock, absolute: true, 0, new Fit());
+
+        var asRelative = new Fit();
+        var asAbsolute = new Fit();
+        var relative = Resolve(body, 0, null, null, clock, absolute: false, 0, asRelative);
+        var absolute = Resolve(body, 0, null, null, clock, absolute: true, 0, asAbsolute);
+
+        return ReadsAbsolute(root, body, asRelative.Misfits, asAbsolute.Misfits) ? absolute : relative;
+    }
+
+    /// <summary>Apple's <c>itunes:timing</c> on the root, or the AMLL tool's namespace: writers known
+    /// to put every time on the song's own clock.</summary>
+    private static bool Marked(XElement root)
+        => root.Attributes().Any(a =>
+            (a.Name.LocalName == "timing" && a.Name.NamespaceName.Contains(AppleNamespace, StringComparison.OrdinalIgnoreCase))
+            || (a.IsNamespaceDeclaration && a.Value.Contains(AmllNamespace, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>Whether a document without a mark writes its times on the song's own clock rather than
+    /// relative to each parent's begin, as the specification has them.</summary>
+    /// <remarks>
+    /// The times say which: read the wrong way, children fall outside their parents. Apple-style
+    /// times read relative land each span past its <c>p</c>'s end (a span at 26.6 s in a <c>p</c>
+    /// from 26.6 s would be at 53.3 s) and are cut to nothing; relative times read absolute put a
+    /// child before its parent's begin. So each element that has a time of its own is checked
+    /// against its parent both ways (begin before the parent's, or begin or end past an end the
+    /// parent states), and the reading with fewer misfits wins.
+    /// <list type="bullet">
+    /// <item>A tie (nothing nested under a parent with a begin, or every time fits both ways) goes
+    /// to the specification, unless the root declares Apple's namespace.</item>
+    /// <item>A <c>timeContainer="seq"</c> anywhere means relative: a sequence counts from the
+    /// sibling before, which only a relative reading has.</item>
+    /// </list>
+    /// </remarks>
+    private static bool ReadsAbsolute(XElement root, XElement body, int relativeMisfits, int absoluteMisfits)
+    {
+        if (body.DescendantsAndSelf().Any(e => Plain(e, "timeContainer") == "seq")) return false;
+        if (absoluteMisfits != relativeMisfits) return absoluteMisfits < relativeMisfits;
+
+        return root.Attributes().Any(a => a.IsNamespaceDeclaration && a.Value.Contains(AppleNamespace, StringComparison.OrdinalIgnoreCase));
     }
 
     // ---- Timing -------------------------------------------------------------------------
@@ -165,7 +224,8 @@ internal static partial class TtmlParser
     /// <summary>Resolves <paramref name="element"/> against its parent: <paramref name="parentBegin"/>
     /// and <paramref name="parentEnd"/> are the parent's, and <paramref name="after"/> is where the
     /// element's times count from when the parent is a <c>seq</c> (the previous sibling's end).</summary>
-    private static Node Resolve(XElement element, double parentBegin, double? parentEnd, double? after, TtmlClock clock, bool absolute, int depth)
+    /// <param name="fit">Counts the elements whose own times fall outside the parent's.</param>
+    private static Node Resolve(XElement element, double parentBegin, double? parentEnd, double? after, TtmlClock clock, bool absolute, int depth, Fit fit)
     {
         var node = new Node(element);
         var from = absolute ? 0 : after ?? parentBegin;
@@ -180,8 +240,15 @@ internal static partial class TtmlParser
         double? explicitEnd = null;
         if (hasEnd) explicitEnd = from + end;
         if (hasDur) explicitEnd = explicitEnd is { } e ? Math.Min(e, node.Begin + dur) : node.Begin + dur;
-        // A child is only on while its parent is.
-        if (explicitEnd is { } x && parentEnd is { } p) explicitEnd = Math.Min(x, p);
+
+        if (node.Own && (node.Begin < parentBegin - FitTolerance
+                || parentEnd is { } stated && (node.Begin > stated + FitTolerance || explicitEnd > stated + FitTolerance)))
+            fit.Misfits++;
+
+        // A child is only on while its parent is, as the specification has it. On the song's own
+        // clock each element's times stand alone: Apple-style files end a p with its lead words and
+        // let background vocals run on past it.
+        if (!absolute && explicitEnd is { } x && parentEnd is { } p) explicitEnd = Math.Min(x, p);
         if (explicitEnd is { } y) explicitEnd = Math.Max(y, node.Begin);
 
         var seq = Plain(element, "timeContainer") == "seq";
@@ -205,7 +272,7 @@ internal static partial class TtmlParser
                     break;
 
                 case "div" or "p" or "span":
-                    var childNode = Resolve(c, node.Begin, explicitEnd, seq ? previousEnd ?? node.Begin : null, clock, absolute, depth + 1);
+                    var childNode = Resolve(c, node.Begin, explicitEnd, seq ? previousEnd ?? node.Begin : null, clock, absolute, depth + 1, fit);
                     node.Content.Add(childNode);
 
                     previousEnd = childNode.End ?? childNode.Begin;
@@ -224,12 +291,15 @@ internal static partial class TtmlParser
 
     // ---- Paragraphs ---------------------------------------------------------------------
 
-    private sealed class Leaf(string text, double? start, double? end, int row)
+    private sealed class Leaf(string text, double? start, double? end, int row, bool background)
     {
         public string Text { get; set; } = text;
         public double? Start { get; } = start;
         public double? End { get; } = end;
         public int Row { get; } = row;
+
+        /// <summary>Inside a <c>ttm:role="x-bg"</c> span: background vocals.</summary>
+        public bool Background { get; } = background;
     }
 
     private sealed class Paragraph
@@ -275,13 +345,13 @@ internal static partial class TtmlParser
         var row = 0;
         var backgrounds = new List<(int From, int To)>();
 
-        void Walk(Node node, (double Begin, double? End)? timing)
+        void Walk(Node node, (double Begin, double? End)? timing, bool background)
         {
             foreach (var item in node.Content)
             {
                 if (item is string text)
                 {
-                    leaves.Add(new Leaf(WhiteSpace().Replace(text, " "), timing?.Begin, timing?.End, row));
+                    leaves.Add(new Leaf(WhiteSpace().Replace(text, " "), timing?.Begin, timing?.End, row, background));
                 }
                 else if (item is Node child)
                 {
@@ -291,13 +361,14 @@ internal static partial class TtmlParser
                     if (HasRole(child.Element, "x-translation") || HasRole(child.Element, "x-roman")) continue;
 
                     var from = leaves.Count;
-                    Walk(child, child.Own ? (child.Begin, child.End) : timing);
-                    if (HasRole(child.Element, "x-bg")) backgrounds.Add((from, leaves.Count));
+                    var isBackground = HasRole(child.Element, "x-bg");
+                    Walk(child, child.Own ? (child.Begin, child.End) : timing, background || isBackground);
+                    if (isBackground) backgrounds.Add((from, leaves.Count));
                 }
             }
         }
 
-        Walk(p, null);
+        Walk(p, null, false);
 
         foreach (var (from, to) in backgrounds) Bracket(leaves, from, to);
 
@@ -388,8 +459,10 @@ internal static partial class TtmlParser
             var paragraph = ordered[i];
             var next = ordered.Skip(i + 1).Select(p => (double?)p.Start).FirstOrDefault(s => s > paragraph.Start);
 
-            var rows = paragraph.WordTimed ? TimedRows(paragraph) : SpreadRows(paragraph, next);
-            lines.AddRange(rows.Where(r => r.Count > 0).Select(r => new TtmlLine(r, paragraph.Voice)));
+            var rows = paragraph.WordTimed
+                ? TimedRows(paragraph)
+                : [.. SpreadRows(paragraph, next).Select(r => (Lead: r, Background: (List<LyricSyllable>?)null))];
+            lines.AddRange(rows.Where(r => r.Lead.Count > 0).Select(r => new TtmlLine(r.Lead, paragraph.Voice, r.Background)));
         }
 
         if (lines.Count == 0) return null;
@@ -432,52 +505,62 @@ internal static partial class TtmlParser
         return pieces;
     }
 
-    private static List<List<TtmlSyllable>> TimedRows(Paragraph paragraph)
+    /// <summary>A word-timed paragraph's rows, each split into its lead words and its background
+    /// vocals; a row with nothing but background vocals sings them as its lead.</summary>
+    private static List<(List<LyricSyllable> Lead, List<LyricSyllable>? Background)> TimedRows(Paragraph paragraph)
     {
-        var rows = new List<List<TtmlSyllable>>();
+        var rows = new List<(List<LyricSyllable>, List<LyricSyllable>?)>();
 
         foreach (var group in paragraph.Leaves.GroupBy(l => l.Row).OrderBy(g => g.Key))
         {
-            var pieces = Pieces(group);
-            var starts = new double?[pieces.Count];
-            var ends = new double?[pieces.Count];
+            var lead = TimedSyllables(group.Where(l => !l.Background), paragraph);
+            var background = TimedSyllables(group.Where(l => l.Background), paragraph);
 
-            for (var i = 0; i < pieces.Count; i++)
-            {
-                starts[i] = pieces[i].Leaf.Start;
-                ends[i] = pieces[i].Leaf.End;
-            }
-
-            // Text outside any timed span (a comma after a word) is sung with the word before it.
-            for (var i = 0; i < pieces.Count; i++)
-            {
-                if (starts[i] is not null) continue;
-
-                starts[i] = i > 0 ? ends[i - 1] ?? starts[i - 1] : starts.Skip(i).FirstOrDefault(s => s is not null) ?? paragraph.Start;
-                starts[i] ??= paragraph.Start;
-                ends[i] = starts[i];
-            }
-
-            var syllables = new List<TtmlSyllable>(pieces.Count);
-            for (var i = 0; i < pieces.Count; i++)
-            {
-                var start = starts[i]!.Value;
-                var end = ends[i]
-                    ?? Enumerable.Range(i + 1, pieces.Count - i - 1).Select(j => starts[j]).FirstOrDefault(s => s > start)
-                    ?? (paragraph.End > start ? paragraph.End : start + LastWordSeconds);
-
-                syllables.Add(new TtmlSyllable(start, Math.Max(end!.Value, start), pieces[i].Text));
-            }
-
-            rows.Add(syllables);
+            rows.Add(lead.Count > 0 ? (lead, background.Count > 0 ? background : null) : (background, null));
         }
 
         return rows;
     }
 
+    private static List<LyricSyllable> TimedSyllables(IEnumerable<Leaf> leaves, Paragraph paragraph)
+    {
+        var pieces = Pieces(leaves);
+        var starts = new double?[pieces.Count];
+        var ends = new double?[pieces.Count];
+
+        for (var i = 0; i < pieces.Count; i++)
+        {
+            starts[i] = pieces[i].Leaf.Start;
+            ends[i] = pieces[i].Leaf.End;
+        }
+
+        // Text outside any timed span (a comma after a word) is sung with the word before it.
+        for (var i = 0; i < pieces.Count; i++)
+        {
+            if (starts[i] is not null) continue;
+
+            starts[i] = i > 0 ? ends[i - 1] ?? starts[i - 1] : starts.Skip(i).FirstOrDefault(s => s is not null) ?? paragraph.Start;
+            starts[i] ??= paragraph.Start;
+            ends[i] = starts[i];
+        }
+
+        var syllables = new List<LyricSyllable>(pieces.Count);
+        for (var i = 0; i < pieces.Count; i++)
+        {
+            var start = starts[i]!.Value;
+            var end = ends[i]
+                ?? Enumerable.Range(i + 1, pieces.Count - i - 1).Select(j => starts[j]).FirstOrDefault(s => s > start)
+                ?? (paragraph.End > start ? paragraph.End : start + LastWordSeconds);
+
+            syllables.Add(new LyricSyllable(start, Math.Max(end!.Value, start), pieces[i].Text));
+        }
+
+        return syllables;
+    }
+
     /// <summary>Plain lines: the paragraph's words share its time in proportion to their length,
     /// and a paragraph of several rows shares it between them the same way.</summary>
-    private static List<List<TtmlSyllable>> SpreadRows(Paragraph paragraph, double? nextStart)
+    private static List<List<LyricSyllable>> SpreadRows(Paragraph paragraph, double? nextStart)
     {
         var start = paragraph.Begin;
         double end;
@@ -498,27 +581,13 @@ internal static partial class TtmlParser
         var rowWeights = rowTexts.Select(t => (double)t.Length).ToList();
         var rowTotal = rowWeights.Sum();
 
-        var rows = new List<List<TtmlSyllable>>();
+        var rows = new List<List<LyricSyllable>>();
         var at = start;
 
-        for (var r = 0; r < rowTexts.Count; r++)
+        foreach (var (text, weight) in rowTexts.Zip(rowWeights))
         {
-            var rowEnd = at + (end - start) * rowWeights[r] / rowTotal;
-
-            var pieces = Regex.Split(rowTexts[r], @"(?<=\S)(?=\s)").Where(p => p.Length > 0).ToList();
-            var weights = pieces.Select(p => Math.Max(1, p.Trim().Length)).ToList();
-            var total = (double)weights.Sum();
-
-            var words = new List<TtmlSyllable>(pieces.Count);
-            var cursor = at;
-            for (var i = 0; i < pieces.Count; i++)
-            {
-                var span = (rowEnd - at) * weights[i] / total;
-                words.Add(new TtmlSyllable(cursor, cursor + span, pieces[i]));
-                cursor += span;
-            }
-
-            rows.Add(words);
+            var rowEnd = at + (end - start) * weight / rowTotal;
+            rows.Add([.. LyricSyllables.SpreadByLength(at, rowEnd, text)]);
             at = rowEnd;
         }
 

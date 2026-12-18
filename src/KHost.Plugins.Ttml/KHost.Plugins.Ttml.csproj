@@ -10,8 +10,12 @@
   <ItemGroup>
     <!-- The published contracts (MIT), not a sibling checkout of KHost. Their own targets keep them
          out of this project's output: the host has them loaded already. -->
-    <PackageReference Include="KHost.Abstractions" Version="1.4.0" />
-    <PackageReference Include="KHost.Common" Version="1.4.0" />
+    <PackageReference Include="KHost.Abstractions" Version="1.6.0" />
+    <PackageReference Include="KHost.Common" Version="1.6.0" />
+
+    <!-- The version KHost pins. The host has it loaded, so the contracts' targets keep it out of the
+         output too: a shipped copy would never be the one used. -->
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.13" />
   </ItemGroup>
 
   <ItemGroup>

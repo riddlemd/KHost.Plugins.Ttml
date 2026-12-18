@@ -1,91 +1,76 @@
 using KHost.Abstractions.Models;
 using KHost.Abstractions.Services;
-using KHost.Common.Media;
+using KHost.Common.Lyrics;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace KHost.Plugins.Ttml;
 
 /// <summary>Hands KHost the words from a TTML file sitting beside a song (<c>song.mp3</c> +
 /// <c>song.ttml</c>).</summary>
-/// <remarks>Only plain audio and video files are claimed, and only for a <c>.ttml</c> or
-/// <c>.dfxp</c> sidecar. <c>.xml</c> is not claimed: <see cref="CanProvide"/> answers from the path
-/// alone, so it cannot tell a TTML file from any other XML, and a song's <c>.xml</c> is as likely
-/// to be something else's. A CD+G song's words are its picture, so a sidecar beside one (or beside
-/// the audio half of an MP3+G pair) is left alone rather than drawn over it.</remarks>
+/// <remarks>The file is found by <see cref="LyricSidecar.Find(string, IReadOnlyList{string})"/>: only
+/// beside a plain audio or video file, never beside a CD+G, a <c>.ttml</c> before a <c>.dfxp</c>.
+/// <c>.xml</c> is not claimed: <see cref="CanProvide"/> answers from the path alone, so it cannot
+/// tell a TTML file from any other XML, and a song's <c>.xml</c> is as likely to be something
+/// else's.
+///
+/// Nothing in a file makes this throw: a file that cannot be read, or reads as nothing to sing, is
+/// logged as a warning and gives null, and the song plays without words. Only a cancellation is
+/// passed on.</remarks>
 public sealed class TtmlLyricsProvider : ITimedLyricsProvider
 {
-    /// <summary>A lyrics file is some tens of kilobytes at most; anything past this is not one.</summary>
-    internal const long LargestFile = 1024 * 1024;
-
     /// <summary>The sidecar names, in the order they are preferred when a song has both.</summary>
     internal static readonly string[] SidecarExtensions = [".ttml", ".dfxp"];
 
-    private static readonly HashSet<string> PlainMedia = new(
-        MediaFormats.AudioExtensions.Concat(MediaFormats.VideoExtensions),
-        StringComparer.OrdinalIgnoreCase);
+    private readonly ILogger<TtmlLyricsProvider> _logger;
 
     /// <param name="plugin">Unused. Taken so an older host, which always hands an extension its
     /// plugin's context, can build this; a current host hands it only to a constructor that asks.</param>
-    public TtmlLyricsProvider(IPluginContext plugin)
+    /// <param name="logger">Where a file that gives no words is reported.</param>
+    public TtmlLyricsProvider(IPluginContext plugin, ILogger<TtmlLyricsProvider> logger)
     {
+        _logger = logger;
     }
 
-    /// <summary>For tests: the context is never read.</summary>
-    internal TtmlLyricsProvider()
+    /// <summary>For tests: the context is never read, and nothing is logged unless a logger is given.</summary>
+    internal TtmlLyricsProvider(ILogger<TtmlLyricsProvider>? logger = null)
     {
+        _logger = logger ?? NullLogger<TtmlLyricsProvider>.Instance;
     }
 
     /// <inheritdoc />
-    public bool CanProvide(string filePath)
-    {
-        if (string.IsNullOrEmpty(filePath) || !PlainMedia.Contains(Path.GetExtension(filePath)))
-            return false;
-
-        if (MediaFormats.FindKaraokeGraphics(filePath) is not null)
-            return false;
-
-        return FindSidecar(filePath) is not null;
-    }
+    public bool CanProvide(string filePath) => LyricSidecar.Find(filePath, SidecarExtensions) is not null;
 
     /// <inheritdoc />
     public async Task<TimedLyrics?> GetTimedLyricsAsync(string filePath, CancellationToken cancellationToken = default)
     {
-        if (FindSidecar(filePath) is not { } sidecar) return null;
+        string? sidecar = null;
 
-        var info = new FileInfo(sidecar);
-        if (info.Length is 0 or > LargestFile) return null;
-
-        var bytes = await File.ReadAllBytesAsync(sidecar, cancellationToken).ConfigureAwait(false);
-
-        // The XML says what encoding it is in, so the bytes go to the parser as they are.
-        return TtmlParser.Parse(bytes) is { } document ? TtmlLayout.Lay(document) : null;
-    }
-
-    /// <summary>The .ttml (or else .dfxp) beside <paramref name="mediaPath"/>, matching its name in
-    /// any case.</summary>
-    internal static string? FindSidecar(string mediaPath)
-    {
-        foreach (var extension in SidecarExtensions)
+        try
         {
-            var exact = Path.ChangeExtension(mediaPath, extension);
-            if (File.Exists(exact)) return exact;
+            sidecar = LyricSidecar.Find(filePath, SidecarExtensions);
+            if (sidecar is null) return null;
+
+            // The XML says what encoding it is in, so the bytes go to the parser as they are.
+            if (await LyricSidecar.ReadAsync(sidecar, cancellationToken: cancellationToken).ConfigureAwait(false) is not { } bytes)
+            {
+                _logger.LogWarning("Ignored the TTML file '{Sidecar}': it is empty or larger than {LargestBytes} bytes", sidecar, LyricSidecar.DefaultLargestBytes);
+                return null;
+            }
+
+            if (TtmlParser.Parse(bytes) is { } document && TtmlLayout.Lay(document) is { } lyrics) return lyrics;
+
+            _logger.LogWarning("No lyrics in the TTML file '{Sidecar}': it is not TTML, is cut off or has a DOCTYPE, or has nothing timed to sing", sidecar);
+            return null;
         }
-
-        // Windows and macOS disks already match names in any case. Only a case-sensitive one
-        // (Linux) can hold Song.TTML beside Song.mp3, and only there is the folder listed.
-        if (!OperatingSystem.IsLinux()) return null;
-
-        var directory = Path.GetDirectoryName(mediaPath);
-        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return null;
-
-        var stem = Path.GetFileNameWithoutExtension(mediaPath);
-        var siblings = Directory.EnumerateFiles(directory, stem + ".*", new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive }).ToList();
-
-        foreach (var extension in SidecarExtensions)
+        catch (OperationCanceledException)
         {
-            var found = siblings.FirstOrDefault(f => string.Equals(Path.GetExtension(f), extension, StringComparison.OrdinalIgnoreCase));
-            if (found is not null) return found;
+            throw;
         }
-
-        return null;
+        catch (Exception e)
+        {
+            _logger.LogWarning(e, "Could not read the TTML file for '{FilePath}' ({Sidecar})", filePath, sidecar);
+            return null;
+        }
     }
 }
