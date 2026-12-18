@@ -1,3 +1,6 @@
+using KHost.Abstractions.Services;
+using Microsoft.Extensions.Logging;
+
 namespace KHost.Plugins.Ttml.Tests;
 
 public sealed class TtmlLyricsProviderTests : IDisposable
@@ -5,7 +8,10 @@ public sealed class TtmlLyricsProviderTests : IDisposable
     private const string Words = "<div><p begin=\"1s\" end=\"3s\">Hello world</p></div>";
 
     private readonly string _dir = Directory.CreateTempSubdirectory("khost-ttml-test-").FullName;
-    private readonly TtmlLyricsProvider _provider = new();
+    private readonly ListLogger _log = new();
+    private readonly TtmlLyricsProvider _provider;
+
+    public TtmlLyricsProviderTests() => _provider = new(_log);
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
@@ -78,21 +84,71 @@ public sealed class TtmlLyricsProviderTests : IDisposable
     }
 
     [Fact]
-    public async Task ATtmlWithNothingToSing_GivesNull()
+    public async Task ATtmlWithNothingToSing_GivesNull_AndAWarning()
     {
         var song = Touch("Song.mp3");
         Touch("Song.ttml", Ttml.Doc("<div><p>just text</p></div>"));
 
         Assert.Null(await _provider.GetTimedLyricsAsync(song));
+        Assert.Contains(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("Song.ttml"));
     }
 
     [Fact]
-    public async Task ABrokenTtml_GivesNull_NotAThrow()
+    public async Task ABrokenTtml_GivesNull_AndAWarning_NotAThrow()
     {
         var song = Touch("Song.mp3");
         Touch("Song.ttml", "<tt><body><p begin=");
 
         Assert.Null(await _provider.GetTimedLyricsAsync(song));
+        Assert.Contains(_log.Entries, e => e.Level == LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task AnEmptyTtml_GivesNull_AndAWarning()
+    {
+        var song = Touch("Song.mp3");
+        Touch("Song.ttml");
+
+        Assert.Null(await _provider.GetTimedLyricsAsync(song));
+        Assert.Contains(_log.Entries, e => e.Level == LogLevel.Warning);
+    }
+
+    // Windows refuses to open a file another handle holds without sharing; the read fails with an
+    // IOException, which is the file's trouble, not the host's.
+    [Fact]
+    public async Task AFileThatCannotBeOpened_GivesNull_AndAWarning()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var song = Touch("Song.mp3");
+        var sidecar = Touch("Song.ttml", Ttml.Doc(Words));
+
+        using (new FileStream(sidecar, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.Null(await _provider.GetTimedLyricsAsync(song));
+
+        var entry = Assert.Single(_log.Entries);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.IsAssignableFrom<IOException>(entry.Exception);
+    }
+
+    [Fact]
+    public async Task ACancellation_IsPassedOn_NotSwallowed()
+    {
+        var song = Touch("Song.mp3");
+        Touch("Song.ttml", Ttml.Doc(Words));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _provider.GetTimedLyricsAsync(song, new CancellationToken(canceled: true)));
+        Assert.Empty(_log.Entries);
+    }
+
+    [Fact]
+    public async Task AGoodFile_LogsNothing()
+    {
+        var song = Touch("Song.mp3");
+        Touch("Song.ttml", Ttml.Doc(Words));
+
+        Assert.NotNull(await _provider.GetTimedLyricsAsync(song));
+        Assert.Empty(_log.Entries);
     }
 
     [Fact]
@@ -100,6 +156,24 @@ public sealed class TtmlLyricsProviderTests : IDisposable
         => Assert.Null(await _provider.GetTimedLyricsAsync(Touch("Song.mp3")));
 
     [Fact]
-    public void TheContextConstructor_IsThereForOlderHosts()
-        => Assert.NotNull(typeof(TtmlLyricsProvider).GetConstructor([typeof(KHost.Abstractions.Services.IPluginContext)]));
+    public void ThePublicConstructor_TakesTheContextAndALogger()
+    {
+        var constructor = Assert.Single(typeof(TtmlLyricsProvider).GetConstructors());
+
+        Assert.Equal([typeof(IPluginContext), typeof(ILogger<TtmlLyricsProvider>)], constructor.GetParameters().Select(p => p.ParameterType));
+    }
+
+    private sealed record LogEntry(LogLevel Level, string Message, Exception? Exception);
+
+    private sealed class ListLogger : ILogger<TtmlLyricsProvider>
+    {
+        public List<LogEntry> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Entries.Add(new LogEntry(logLevel, formatter(state, exception), exception));
+    }
 }

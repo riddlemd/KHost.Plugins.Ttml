@@ -38,7 +38,8 @@ translation and romanisation spans (`x-translation`, `x-roman`), a `p` with no t
 and `itunes:` metadata beyond the timing mark.
 
 A file that is not TTML, is cut off, has a `DOCTYPE` (no DTD or entity is ever processed, and nothing external is
-fetched), or has nothing timed to sing gives no lyrics; the song plays as it would without the plugin.
+fetched), or has nothing timed to sing gives no lyrics and a warning in KHost's log; the song plays as it would
+without the plugin.
 
 ## Layout
 
