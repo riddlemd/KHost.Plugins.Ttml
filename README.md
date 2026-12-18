@@ -1,12 +1,14 @@
 # KHost.Plugins.Ttml
 
-[![KHost contracts 1.4](https://img.shields.io/badge/KHost-contracts%201.4-c8372d)](https://github.com/riddlemd/KHost)
+[![KHost contracts 1.6](https://img.shields.io/badge/KHost-contracts%201.6-c8372d)](https://github.com/riddlemd/KHost)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 A lyrics-format plugin for [KHost](https://github.com/riddlemd/KHost). It shows the words from a **TTML** file sitting
 beside a song (`song.mp3` + `song.ttml`), lit word by word when the file times its words (Apple Music's lyric files do).
 No catalog, no search, no network: it only reads the file next to the song.
+
+Needs KHost 2.6.0 or later (contracts 1.6.0).
 
 ## What it reads
 

@@ -1,3 +1,4 @@
+using KHost.Abstractions.Models;
 using static KHost.Plugins.Ttml.Tests.Ttml;
 
 namespace KHost.Plugins.Ttml.Tests;
@@ -5,7 +6,7 @@ namespace KHost.Plugins.Ttml.Tests;
 public sealed class TtmlLayoutTests
 {
     private static TtmlDocument Lines(params (double Start, double End, string Text)[] lines)
-        => new([.. lines.Select(l => new TtmlLine([new TtmlSyllable(l.Start, l.End, l.Text)], null))], false);
+        => new([.. lines.Select(l => new TtmlLine([new LyricSyllable(l.Start, l.End, l.Text)], null))], false);
 
     [Fact]
     public void NoLines_GiveNothing()
@@ -102,7 +103,7 @@ public sealed class TtmlLayoutTests
     [Fact]
     public void TheSinger_GoesOnThePage()
     {
-        var document = new TtmlDocument([new TtmlLine([new TtmlSyllable(1, 2, "hi")], "Alice")], false);
+        var document = new TtmlDocument([new TtmlLine([new LyricSyllable(1, 2, "hi")], "Alice")], false);
 
         Assert.Equal("Alice", TtmlLayout.Lay(document)!.Pages[0].Voice);
     }

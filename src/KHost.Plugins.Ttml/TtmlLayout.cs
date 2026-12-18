@@ -73,7 +73,7 @@ internal static partial class TtmlLayout
                     new LyricLine
                     {
                         Position = BoxFor(lines[i], slot: i % 2),
-                        Syllables = [.. lines[i].Syllables.Select(s => new LyricSyllable(s.StartSeconds, s.EndSeconds, s.Text))],
+                        Syllables = lines[i].Syllables,
                     },
                 ],
             });

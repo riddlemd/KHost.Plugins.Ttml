@@ -2,20 +2,16 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using KHost.Abstractions.Models;
+using KHost.Common.Lyrics;
 
 namespace KHost.Plugins.Ttml;
-
-/// <summary>One syllable as the file times it.</summary>
-/// <param name="StartSeconds">When it is sung.</param>
-/// <param name="EndSeconds">When it is done.</param>
-/// <param name="Text">The syllable, carrying the space before it when it starts a word.</param>
-internal sealed record TtmlSyllable(double StartSeconds, double EndSeconds, string Text);
 
 /// <summary>One row of words on the screen: a whole <c>p</c>, or the part of one between
 /// <c>br</c>s.</summary>
 /// <param name="Syllables">In reading order, never empty.</param>
 /// <param name="Voice">Who sings it, when the file says.</param>
-internal sealed record TtmlLine(IReadOnlyList<TtmlSyllable> Syllables, string? Voice)
+internal sealed record TtmlLine(IReadOnlyList<LyricSyllable> Syllables, string? Voice)
 {
     public double StartSeconds => Syllables.Min(s => s.StartSeconds);
 
@@ -432,9 +428,9 @@ internal static partial class TtmlParser
         return pieces;
     }
 
-    private static List<List<TtmlSyllable>> TimedRows(Paragraph paragraph)
+    private static List<List<LyricSyllable>> TimedRows(Paragraph paragraph)
     {
-        var rows = new List<List<TtmlSyllable>>();
+        var rows = new List<List<LyricSyllable>>();
 
         foreach (var group in paragraph.Leaves.GroupBy(l => l.Row).OrderBy(g => g.Key))
         {
@@ -458,7 +454,7 @@ internal static partial class TtmlParser
                 ends[i] = starts[i];
             }
 
-            var syllables = new List<TtmlSyllable>(pieces.Count);
+            var syllables = new List<LyricSyllable>(pieces.Count);
             for (var i = 0; i < pieces.Count; i++)
             {
                 var start = starts[i]!.Value;
@@ -466,7 +462,7 @@ internal static partial class TtmlParser
                     ?? Enumerable.Range(i + 1, pieces.Count - i - 1).Select(j => starts[j]).FirstOrDefault(s => s > start)
                     ?? (paragraph.End > start ? paragraph.End : start + LastWordSeconds);
 
-                syllables.Add(new TtmlSyllable(start, Math.Max(end!.Value, start), pieces[i].Text));
+                syllables.Add(new LyricSyllable(start, Math.Max(end!.Value, start), pieces[i].Text));
             }
 
             rows.Add(syllables);
@@ -477,7 +473,7 @@ internal static partial class TtmlParser
 
     /// <summary>Plain lines: the paragraph's words share its time in proportion to their length,
     /// and a paragraph of several rows shares it between them the same way.</summary>
-    private static List<List<TtmlSyllable>> SpreadRows(Paragraph paragraph, double? nextStart)
+    private static List<List<LyricSyllable>> SpreadRows(Paragraph paragraph, double? nextStart)
     {
         var start = paragraph.Begin;
         double end;
@@ -498,27 +494,13 @@ internal static partial class TtmlParser
         var rowWeights = rowTexts.Select(t => (double)t.Length).ToList();
         var rowTotal = rowWeights.Sum();
 
-        var rows = new List<List<TtmlSyllable>>();
+        var rows = new List<List<LyricSyllable>>();
         var at = start;
 
-        for (var r = 0; r < rowTexts.Count; r++)
+        foreach (var (text, weight) in rowTexts.Zip(rowWeights))
         {
-            var rowEnd = at + (end - start) * rowWeights[r] / rowTotal;
-
-            var pieces = Regex.Split(rowTexts[r], @"(?<=\S)(?=\s)").Where(p => p.Length > 0).ToList();
-            var weights = pieces.Select(p => Math.Max(1, p.Trim().Length)).ToList();
-            var total = (double)weights.Sum();
-
-            var words = new List<TtmlSyllable>(pieces.Count);
-            var cursor = at;
-            for (var i = 0; i < pieces.Count; i++)
-            {
-                var span = (rowEnd - at) * weights[i] / total;
-                words.Add(new TtmlSyllable(cursor, cursor + span, pieces[i]));
-                cursor += span;
-            }
-
-            rows.Add(words);
+            var rowEnd = at + (end - start) * weight / rowTotal;
+            rows.Add([.. LyricSyllables.SpreadByLength(at, rowEnd, text)]);
             at = rowEnd;
         }
 
