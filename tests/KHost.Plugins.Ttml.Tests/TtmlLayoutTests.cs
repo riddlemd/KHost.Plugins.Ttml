@@ -125,6 +125,122 @@ public sealed class TtmlLayoutTests
         Assert.Equal(3, syllables.Count);
     }
 
+    private static void AssertEveryRowStaysUntilItIsSung(TimedLyrics lyrics)
+    {
+        foreach (var page in lyrics.Pages)
+        {
+            var syllables = page.Lines.SelectMany(l => l.Syllables).ToList();
+            var text = string.Concat(page.Lines[0].Syllables.Select(s => s.Text));
+
+            Assert.True(page.ShowUntilSeconds >= syllables.Max(s => s.EndSeconds), $"'{text}' goes at {page.ShowUntilSeconds} before its last word ends at {syllables.Max(s => s.EndSeconds)}");
+            Assert.True(page.ShowFromSeconds <= syllables.Min(s => s.StartSeconds), $"'{text}' appears at {page.ShowFromSeconds}, after its first word at {syllables.Min(s => s.StartSeconds)}");
+        }
+
+        AssertNoTwoPagesShareABox(lyrics);
+    }
+
+    private static void AssertNoTwoPagesShareABox(TimedLyrics lyrics)
+    {
+        foreach (var (a, i) in lyrics.Pages.Select((p, i) => (p, i)))
+        foreach (var b in lyrics.Pages.Skip(i + 1))
+        {
+            if (a.ShowUntilSeconds <= b.ShowFromSeconds || b.ShowUntilSeconds <= a.ShowFromSeconds) continue;
+
+            foreach (var boxA in a.Lines.Select(l => l.Position!))
+            foreach (var boxB in b.Lines.Select(l => l.Position!))
+                Assert.True(boxA.Y + boxA.Height <= boxB.Y || boxB.Y + boxB.Height <= boxA.Y, $"Pages at {a.ShowFromSeconds} and {b.ShowFromSeconds} overlap on screen");
+        }
+
+        Assert.All(lyrics.Pages.SelectMany(p => p.Lines).Select(l => l.Position!), box =>
+            Assert.True(box.X >= 0 && box.Y >= 0 && box.X + box.Width <= lyrics.Bounds.Width && box.Y + box.Height <= lyrics.Bounds.Height));
+    }
+
+    // The row two before is still being sung when this one starts: the old layout took its slot
+    // anyway and hid it mid-word.
+    [Fact]
+    public void InAnOverlappingDuet_NoRowGoesBeforeItsLastWord()
+    {
+        var lyrics = TtmlLayout.Lay(Lines((10, 17, "lead holds on"), (12, 14, "answer"), (15, 18, "next")))!;
+
+        AssertEveryRowStaysUntilItIsSung(lyrics);
+        Assert.Equal(3, lyrics.Pages.Count);
+    }
+
+    [Fact]
+    public void ThreeSingersAtOnce_GetAThirdLane_AndTheScreenGoesBackToTwo()
+    {
+        var lyrics = TtmlLayout.Lay(Lines((10, 16, "one"), (11, 16, "two"), (12, 16, "three"), (20, 22, "four"), (23, 25, "five")))!;
+
+        AssertEveryRowStaysUntilItIsSung(lyrics);
+        var lanes = lyrics.Pages.Select(p => p.Lines[0].Position!.Y).ToList();
+        Assert.Equal(3, lanes.Take(3).Distinct().Count());
+        Assert.Equal([128.0, 184.0], lanes.Skip(3).Order());
+    }
+
+    // "c" could have "a"'s lane only as it starts to be sung; a lane below shows it in time to read.
+    [Fact]
+    public void ARowThatWouldAppearTooLate_TakesALaneBelow_InsteadOfAppearingAsItIsSung()
+    {
+        var lyrics = TtmlLayout.Lay(Lines((10, 14, "a"), (12, 16, "b"), (14.2, 17, "c")))!;
+
+        var c = lyrics.Pages.Single(p => p.Lines[0].Syllables[0].Text == "c");
+        Assert.Equal(240, c.Lines[0].Position!.Y);
+        Assert.Equal(14.2 - TtmlLayout.ShowAheadSeconds, c.ShowFromSeconds, 6);
+        AssertEveryRowStaysUntilItIsSung(lyrics);
+    }
+
+    // Every outer lane has only just been sung, so it would show "g" no earlier than a middle lane
+    // still being sung would: a lane in use is still never the one taken.
+    [Fact]
+    public void ALaneStillBeingSung_IsNeverTaken_EvenWhenItWouldShowTheRowAsSoon()
+    {
+        var lyrics = TtmlLayout.Lay(Lines((0, 12, "a"), (0, 12, "b"), (0, 10, "c"), (0, 10, "d"), (0, 10, "e"), (0, 10, "f"), (10.2, 11, "g")))!;
+
+        AssertEveryRowStaysUntilItIsSung(lyrics);
+    }
+
+    // Past six singers at once there is no lane left: the row done soonest makes way, and still no
+    // two rows are drawn in one place.
+    [Fact]
+    public void SevenSingersAtOnce_TheRowDoneSoonestMakesWay()
+    {
+        var lyrics = TtmlLayout.Lay(Lines((0, 10, "a"), (0, 11, "b"), (0, 12, "c"), (0, 13, "d"), (0, 14, "e"), (0, 15, "f"), (5, 16, "g")))!;
+
+        Assert.Equal(7, lyrics.Pages.Count);
+        Assert.Equal(5, lyrics.Pages.Single(p => p.Lines[0].Syllables[0].Text == "a").ShowUntilSeconds, 6);
+        AssertNoTwoPagesShareABox(lyrics);
+    }
+
+    // A third lane is not taken just because it would show a row sooner: the classic two-line roll
+    // stays two lines while each row has a moment's warning.
+    [Fact]
+    public void ADenseButSoloSong_StaysInTheTwoMiddleLanes()
+    {
+        var rows = Enumerable.Range(0, 20).Select(i => (Start: 10 + i * 2.0, End: 10 + i * 2.0 + 1.9, Text: $"row {i}")).ToArray();
+
+        var lyrics = TtmlLayout.Lay(Lines(rows))!;
+
+        AssertEveryRowStaysUntilItIsSung(lyrics);
+        Assert.All(lyrics.Pages, p => Assert.Contains(p.Lines[0].Position!.Y, new[] { 128.0, 184.0 }));
+    }
+
+    [Fact]
+    public void RandomOverlappingRows_AreAllShownWhileTheyAreSung()
+    {
+        var random = new Random(1234);
+        var rows = Enumerable.Range(0, 200).Select(i =>
+        {
+            var start = i * 1.5 + random.NextDouble() * 3;
+            return (Start: start, End: start + 0.5 + random.NextDouble() * 4, Text: $"row {i}");
+        }).OrderBy(r => r.Start).ToArray();
+
+        AssertEveryRowStaysUntilItIsSung(TtmlLayout.Lay(Lines(rows))!);
+    }
+
+    [Fact]
+    public void AnAmllStyleDuet_KeepsEveryRowUpUntilItIsSung()
+        => AssertEveryRowStaysUntilItIsSung(TtmlLayout.Lay(Fixture("duet-overlap-background.ttml"))!);
+
     [Fact]
     public void AnOverlappingDuet_StillGivesEveryRowAPage()
     {

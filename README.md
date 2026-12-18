@@ -53,9 +53,14 @@ without the plugin.
 ## Layout
 
 Two rolling lines, centred (each line's box runs the screen's width and KHost centres the words in it, so nothing
-guesses how wide they draw): each row appears up to four seconds early in the top or bottom
-slot in turn, and goes half a second after its last word. A count-in bar is shown before any silence of eight seconds
-or more.
+guesses how wide they draw): each row appears up to four seconds early in the top or bottom slot, whichever has been
+sung, and goes half a second after its last word, or when the next row in its slot is due.
+
+A row never goes before its own last word. When both slots are still being sung as a row starts (a duet whose singers
+overlap), or the free slot would show it less than a second early, it gets a third line below the two (then a fourth,
+then above them) for as long as the overlap lasts, rather than appearing late or cutting another row short.
+
+A count-in bar is shown before any silence of eight seconds or more.
 
 ## Install
 
