@@ -9,13 +9,17 @@ namespace KHost.Plugins.Ttml;
 
 /// <summary>One row of words on the screen: a whole <c>p</c>, or the part of one between
 /// <c>br</c>s.</summary>
-/// <param name="Syllables">In reading order, never empty.</param>
+/// <param name="Syllables">The lead words, in reading order, never empty.</param>
 /// <param name="Voice">Who sings it, when the file says.</param>
-internal sealed record TtmlLine(IReadOnlyList<LyricSyllable> Syllables, string? Voice)
+/// <param name="Background">The background vocals sung with it (<c>ttm:role="x-bg"</c>), in
+/// brackets, as a line of their own; null when there are none.</param>
+internal sealed record TtmlLine(IReadOnlyList<LyricSyllable> Syllables, string? Voice, IReadOnlyList<LyricSyllable>? Background = null)
 {
-    public double StartSeconds => Syllables.Min(s => s.StartSeconds);
+    /// <summary>When its first word is sung, lead or background.</summary>
+    public double StartSeconds => Syllables.Concat(Background ?? []).Min(s => s.StartSeconds);
 
-    public double EndSeconds => Syllables.Max(s => s.EndSeconds);
+    /// <summary>When its last word is done, lead or background.</summary>
+    public double EndSeconds => Syllables.Concat(Background ?? []).Max(s => s.EndSeconds);
 }
 
 /// <summary>What a TTML file says: its sung rows, in time order.</summary>
@@ -37,8 +41,10 @@ internal sealed record TtmlDocument(IReadOnlyList<TtmlLine> Lines, bool HasWordT
 /// <item><c>br</c> ends a row; each row is shown as a line of its own.</item>
 /// <item><c>ttm:agent</c> on a <c>p</c> (or the <c>div</c>/<c>body</c> around it) names the
 /// singer, through the <c>ttm:agent</c> elements in the head when they carry a name.</item>
-/// <item>Spans with <c>ttm:role="x-bg"</c> (Apple's background vocals) are sung in the line, in
-/// brackets. <c>x-translation</c> and <c>x-roman</c> spans are not sung words and are dropped.</item>
+/// <item>Spans with <c>ttm:role="x-bg"</c> (Apple's background vocals) are a line of their own
+/// beside the lead's, in brackets: they overlap the lead in time, so in the same line they would
+/// light out of order. A line timed only as a whole keeps them in place, in brackets.
+/// <c>x-translation</c> and <c>x-roman</c> spans are not sung words and are dropped.</item>
 /// </list>
 /// Nothing here throws on a bad file: DOCTYPEs are refused, nothing external is fetched, and
 /// anything unreadable gives null.
@@ -285,12 +291,15 @@ internal static partial class TtmlParser
 
     // ---- Paragraphs ---------------------------------------------------------------------
 
-    private sealed class Leaf(string text, double? start, double? end, int row)
+    private sealed class Leaf(string text, double? start, double? end, int row, bool background)
     {
         public string Text { get; set; } = text;
         public double? Start { get; } = start;
         public double? End { get; } = end;
         public int Row { get; } = row;
+
+        /// <summary>Inside a <c>ttm:role="x-bg"</c> span: background vocals.</summary>
+        public bool Background { get; } = background;
     }
 
     private sealed class Paragraph
@@ -336,13 +345,13 @@ internal static partial class TtmlParser
         var row = 0;
         var backgrounds = new List<(int From, int To)>();
 
-        void Walk(Node node, (double Begin, double? End)? timing)
+        void Walk(Node node, (double Begin, double? End)? timing, bool background)
         {
             foreach (var item in node.Content)
             {
                 if (item is string text)
                 {
-                    leaves.Add(new Leaf(WhiteSpace().Replace(text, " "), timing?.Begin, timing?.End, row));
+                    leaves.Add(new Leaf(WhiteSpace().Replace(text, " "), timing?.Begin, timing?.End, row, background));
                 }
                 else if (item is Node child)
                 {
@@ -352,13 +361,14 @@ internal static partial class TtmlParser
                     if (HasRole(child.Element, "x-translation") || HasRole(child.Element, "x-roman")) continue;
 
                     var from = leaves.Count;
-                    Walk(child, child.Own ? (child.Begin, child.End) : timing);
-                    if (HasRole(child.Element, "x-bg")) backgrounds.Add((from, leaves.Count));
+                    var isBackground = HasRole(child.Element, "x-bg");
+                    Walk(child, child.Own ? (child.Begin, child.End) : timing, background || isBackground);
+                    if (isBackground) backgrounds.Add((from, leaves.Count));
                 }
             }
         }
 
-        Walk(p, null);
+        Walk(p, null, false);
 
         foreach (var (from, to) in backgrounds) Bracket(leaves, from, to);
 
@@ -449,8 +459,10 @@ internal static partial class TtmlParser
             var paragraph = ordered[i];
             var next = ordered.Skip(i + 1).Select(p => (double?)p.Start).FirstOrDefault(s => s > paragraph.Start);
 
-            var rows = paragraph.WordTimed ? TimedRows(paragraph) : SpreadRows(paragraph, next);
-            lines.AddRange(rows.Where(r => r.Count > 0).Select(r => new TtmlLine(r, paragraph.Voice)));
+            var rows = paragraph.WordTimed
+                ? TimedRows(paragraph)
+                : [.. SpreadRows(paragraph, next).Select(r => (Lead: r, Background: (List<LyricSyllable>?)null))];
+            lines.AddRange(rows.Where(r => r.Lead.Count > 0).Select(r => new TtmlLine(r.Lead, paragraph.Voice, r.Background)));
         }
 
         if (lines.Count == 0) return null;
@@ -493,47 +505,57 @@ internal static partial class TtmlParser
         return pieces;
     }
 
-    private static List<List<LyricSyllable>> TimedRows(Paragraph paragraph)
+    /// <summary>A word-timed paragraph's rows, each split into its lead words and its background
+    /// vocals; a row with nothing but background vocals sings them as its lead.</summary>
+    private static List<(List<LyricSyllable> Lead, List<LyricSyllable>? Background)> TimedRows(Paragraph paragraph)
     {
-        var rows = new List<List<LyricSyllable>>();
+        var rows = new List<(List<LyricSyllable>, List<LyricSyllable>?)>();
 
         foreach (var group in paragraph.Leaves.GroupBy(l => l.Row).OrderBy(g => g.Key))
         {
-            var pieces = Pieces(group);
-            var starts = new double?[pieces.Count];
-            var ends = new double?[pieces.Count];
+            var lead = TimedSyllables(group.Where(l => !l.Background), paragraph);
+            var background = TimedSyllables(group.Where(l => l.Background), paragraph);
 
-            for (var i = 0; i < pieces.Count; i++)
-            {
-                starts[i] = pieces[i].Leaf.Start;
-                ends[i] = pieces[i].Leaf.End;
-            }
-
-            // Text outside any timed span (a comma after a word) is sung with the word before it.
-            for (var i = 0; i < pieces.Count; i++)
-            {
-                if (starts[i] is not null) continue;
-
-                starts[i] = i > 0 ? ends[i - 1] ?? starts[i - 1] : starts.Skip(i).FirstOrDefault(s => s is not null) ?? paragraph.Start;
-                starts[i] ??= paragraph.Start;
-                ends[i] = starts[i];
-            }
-
-            var syllables = new List<LyricSyllable>(pieces.Count);
-            for (var i = 0; i < pieces.Count; i++)
-            {
-                var start = starts[i]!.Value;
-                var end = ends[i]
-                    ?? Enumerable.Range(i + 1, pieces.Count - i - 1).Select(j => starts[j]).FirstOrDefault(s => s > start)
-                    ?? (paragraph.End > start ? paragraph.End : start + LastWordSeconds);
-
-                syllables.Add(new LyricSyllable(start, Math.Max(end!.Value, start), pieces[i].Text));
-            }
-
-            rows.Add(syllables);
+            rows.Add(lead.Count > 0 ? (lead, background.Count > 0 ? background : null) : (background, null));
         }
 
         return rows;
+    }
+
+    private static List<LyricSyllable> TimedSyllables(IEnumerable<Leaf> leaves, Paragraph paragraph)
+    {
+        var pieces = Pieces(leaves);
+        var starts = new double?[pieces.Count];
+        var ends = new double?[pieces.Count];
+
+        for (var i = 0; i < pieces.Count; i++)
+        {
+            starts[i] = pieces[i].Leaf.Start;
+            ends[i] = pieces[i].Leaf.End;
+        }
+
+        // Text outside any timed span (a comma after a word) is sung with the word before it.
+        for (var i = 0; i < pieces.Count; i++)
+        {
+            if (starts[i] is not null) continue;
+
+            starts[i] = i > 0 ? ends[i - 1] ?? starts[i - 1] : starts.Skip(i).FirstOrDefault(s => s is not null) ?? paragraph.Start;
+            starts[i] ??= paragraph.Start;
+            ends[i] = starts[i];
+        }
+
+        var syllables = new List<LyricSyllable>(pieces.Count);
+        for (var i = 0; i < pieces.Count; i++)
+        {
+            var start = starts[i]!.Value;
+            var end = ends[i]
+                ?? Enumerable.Range(i + 1, pieces.Count - i - 1).Select(j => starts[j]).FirstOrDefault(s => s > start)
+                ?? (paragraph.End > start ? paragraph.End : start + LastWordSeconds);
+
+            syllables.Add(new LyricSyllable(start, Math.Max(end!.Value, start), pieces[i].Text));
+        }
+
+        return syllables;
     }
 
     /// <summary>Plain lines: the paragraph's words share its time in proportion to their length,

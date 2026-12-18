@@ -444,15 +444,21 @@ public sealed class TtmlParserTests
 
     // ---- roles ----
 
+    // Background vocals overlap the lead in time; sung in the same line they would light out of
+    // order and glue onto its last word, so they are a line of their own.
     [Fact]
-    public void BackgroundVocals_AreSungInBrackets()
+    public void BackgroundVocals_AreALineOfTheirOwn_InBrackets()
     {
         var document = Parse(Doc("""
-            <div><p begin="0s" end="4s"><span begin="0s" end="1s">Lead</span> <span begin="1s" end="2s">words</span> <span ttm:role="x-bg"><span begin="2s" end="3s">ooh</span> <span begin="3s" end="4s">aah</span></span></p></div>
+            <div><p begin="0s" end="4s"><span begin="0s" end="1s">Lead</span> <span begin="1s" end="3s">words</span><span ttm:role="x-bg"><span begin="1.5s" end="2.5s">ooh</span> <span begin="2.5s" end="4s">aah</span></span></p></div>
             """));
 
-        Assert.Equal("Lead words (ooh aah)", Text(document.Lines[0]));
-        Assert.Equal(2, document.Lines[0].Syllables[2].StartSeconds, 6);
+        var line = Assert.Single(document.Lines);
+        Assert.Equal("Lead words", Text(line));
+        Assert.Equal(["(ooh", " aah)"], line.Background!.Select(s => s.Text));
+        Assert.Equal([1.5, 2.5], line.Background!.Select(s => s.StartSeconds));
+        Assert.Equal(0, line.StartSeconds, 6);
+        Assert.Equal(4, line.EndSeconds, 6);
     }
 
     [Fact]
@@ -462,17 +468,55 @@ public sealed class TtmlParserTests
             <div><p begin="0s" end="4s"><span begin="0s" end="1s">Lead</span> <span ttm:role="x-bg" begin="1s" end="4s"><span begin="1s" end="2s">(ooh</span> <span begin="2s" end="4s">aah)</span></span></p></div>
             """));
 
-        Assert.Equal("Lead (ooh aah)", Text(document.Lines[0]));
+        Assert.Equal("Lead", Text(document.Lines[0]));
+        Assert.Equal("(ooh aah)", string.Concat(document.Lines[0].Background!.Select(s => s.Text)));
     }
 
     [Fact]
-    public void ABackgroundSpan_CanSitBesideAMainOneWithoutASpace()
+    public void ABackgroundSpan_RightBesideAMainOne_StillStartsItsOwnLine()
     {
         var document = Parse(Doc("""
             <div><p begin="0s" end="2s"><span begin="0s" end="1s">Hey</span><span ttm:role="x-bg" begin="1s" end="2s">ho</span></p></div>
             """));
 
-        Assert.Equal(["Hey", "(ho)"], document.Lines[0].Syllables.Select(s => s.Text));
+        Assert.Equal(["Hey"], document.Lines[0].Syllables.Select(s => s.Text));
+        Assert.Equal(["(ho)"], document.Lines[0].Background!.Select(s => s.Text));
+    }
+
+    [Fact]
+    public void ALineOfNothingButBackgroundVocals_IsSungAsTheLine()
+    {
+        var document = Parse(Doc("""
+            <div><p begin="0s" end="2s"><span ttm:role="x-bg"><span begin="0s" end="1s">ooh</span> <span begin="1s" end="2s">yeah</span></span></p></div>
+            """));
+
+        Assert.Equal("(ooh yeah)", Text(document.Lines[0]));
+        Assert.Null(document.Lines[0].Background);
+    }
+
+    // Timed only as a whole, the line's words are spread in reading order anyway; there is no
+    // timing to say where the background sits, so it stays in place in brackets.
+    [Fact]
+    public void BackgroundVocals_InALineTimedOnlyAsAWhole_StayInTheLine()
+    {
+        var document = Parse(Doc("""<div><p begin="0s" end="4s">lead words <span ttm:role="x-bg">ooh</span></p></div>"""));
+
+        Assert.Equal("lead words (ooh)", Text(Assert.Single(document.Lines)));
+        Assert.Null(document.Lines[0].Background);
+    }
+
+    [Fact]
+    public void AnAmllStyleDuet_SplitsBackgroundVocals_AndKeepsEachLineInTimeOrder()
+    {
+        var document = Fixture("duet-overlap-background.ttml");
+
+        Assert.Equal(["Row, row, row your boat", "Gently down the stream", "Merrily, merrily", "Life is", "but a dream", "but a dream"], document.Lines.Select(Text));
+        Assert.Equal("(merrily, merrily)", string.Concat(document.Lines[2].Background!.Select(s => s.Text)));
+        Assert.Equal(23, document.Lines[2].EndSeconds, 6);
+        Assert.Equal(["v1", "v2", "v1", "v2", "v1", "v2"], document.Lines.Select(l => l.Voice));
+
+        foreach (var syllables in document.Lines.SelectMany(l => new[] { l.Syllables, l.Background ?? [] }))
+            Assert.True(syllables.Zip(syllables.Skip(1)).All(z => z.Second.StartSeconds >= z.First.StartSeconds), string.Concat(syllables.Select(s => s.Text)));
     }
 
     [Fact]

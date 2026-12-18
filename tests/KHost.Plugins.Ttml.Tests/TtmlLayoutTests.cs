@@ -189,6 +189,17 @@ public sealed class TtmlLayoutTests
         AssertEveryRowStaysUntilItIsSung(lyrics);
     }
 
+    // A lane further out could show "d" two seconds sooner, but the nearest one shows it in time to
+    // read, and keeps the words together in the middle of the screen.
+    [Fact]
+    public void AnOverlap_TakesTheNearestOuterLaneThatShowsTheRowInTime()
+    {
+        var lyrics = TtmlLayout.Lay(Lines((10, 30, "a"), (10, 30, "b"), (10, 13.5, "c"), (16, 18, "d")))!;
+
+        Assert.Equal(240, lyrics.Pages.Single(p => p.Lines[0].Syllables[0].Text == "d").Lines[0].Position!.Y);
+        AssertEveryRowStaysUntilItIsSung(lyrics);
+    }
+
     // Every outer lane has only just been sung, so it would show "g" no earlier than a middle lane
     // still being sung would: a lane in use is still never the one taken.
     [Fact]
@@ -235,6 +246,44 @@ public sealed class TtmlLayoutTests
         }).OrderBy(r => r.Start).ToArray();
 
         AssertEveryRowStaysUntilItIsSung(TtmlLayout.Lay(Lines(rows))!);
+    }
+
+    [Fact]
+    public void RandomOverlappingRows_WithBackgroundVocals_AreAllShownWhileTheyAreSung()
+    {
+        var random = new Random(4321);
+        var rows = Enumerable.Range(0, 200).Select(i =>
+        {
+            var start = i * 2.0 + random.NextDouble() * 2;
+            var end = start + 0.5 + random.NextDouble() * 3;
+            IReadOnlyList<LyricSyllable>? background = random.NextDouble() < 0.4 ? [new(start + 1, end + random.NextDouble() * 2, "(ooh)")] : null;
+            return new TtmlLine([new LyricSyllable(start, end, $"row {i}")], null, background);
+        }).OrderBy(r => r.StartSeconds).ToList();
+
+        AssertEveryRowStaysUntilItIsSung(TtmlLayout.Lay(new TtmlDocument(rows, true))!);
+    }
+
+    [Fact]
+    public void BackgroundVocals_AreDrawnUnderTheirLead_OnTheSamePage_Smaller()
+    {
+        var document = new TtmlDocument(
+        [
+            new TtmlLine([new LyricSyllable(10, 12, "lead")], null, [new LyricSyllable(11, 13, "(ooh)")]),
+            new TtmlLine([new LyricSyllable(14, 16, "next")], null),
+        ], true);
+
+        var lyrics = TtmlLayout.Lay(document)!;
+
+        var page = lyrics.Pages[0];
+        Assert.Equal(2, page.Lines.Count);
+        var (lead, background) = (page.Lines[0], page.Lines[1]);
+        Assert.Equal(["lead"], lead.Syllables.Select(s => s.Text));
+        Assert.Equal(["(ooh)"], background.Syllables.Select(s => s.Text));
+        Assert.Equal(lead.Position!.Y + lead.Position.Height + 8, background.Position!.Y, 6);
+        Assert.True(background.Position.Height < lead.Position.Height);
+        Assert.Equal(LyricAlignment.Center, background.Alignment);
+        Assert.Equal(13 + TtmlLayout.HoldSeconds, page.ShowUntilSeconds, 6);
+        AssertEveryRowStaysUntilItIsSung(lyrics);
     }
 
     [Fact]

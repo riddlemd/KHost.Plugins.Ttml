@@ -36,7 +36,10 @@ Needs KHost 2.6.0 or later (contracts 1.6.0).
 - **Singers:** `ttm:agent` on a `p`, `div` or `body` becomes the page's voice, named from the head's `<ttm:agent>`
   `<ttm:name>` when it has one, else the id (`v1`, `v2`). A song with one unnamed agent gets no voice at all.
   Several agents on one `p` are joined with ` & `.
-- **Background vocals** (`ttm:role="x-bg"`) are sung in the line, in brackets (not doubled when the file has them).
+- **Background vocals** (`ttm:role="x-bg"`) are a line of their own on the lead line's page, smaller, just under it, in
+  brackets (not doubled when the file has them). They overlap the lead in time, so sung inside its line they would
+  light out of order. A line timed only as a whole keeps them in place in brackets; a line of nothing but background
+  vocals is sung as an ordinary line.
 - **Encodings:** the byte-order mark, else the XML declaration, else UTF-8, else Latin-1. Files over 1 MB are ignored.
 
 ## What it ignores
@@ -58,7 +61,8 @@ sung, and goes half a second after its last word, or when the next row in its sl
 
 A row never goes before its own last word. When both slots are still being sung as a row starts (a duet whose singers
 overlap), or the free slot would show it less than a second early, it gets a third line below the two (then a fourth,
-then above them) for as long as the overlap lasts, rather than appearing late or cutting another row short.
+then above them; the nearest that shows it in time) for as long as the overlap lasts, rather than appearing late or
+cutting another row short. A row with background vocals takes the lane under its own for them.
 
 A count-in bar is shown before any silence of eight seconds or more.
 
