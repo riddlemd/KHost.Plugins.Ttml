@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/riddlemd/KHost/main/src/KHost.Abstractions/Models/Plugins/manifest.schema.json",
+  "id": "9b655892-3257-4626-9c9a-3f97eca173ef",
+  "name": "TTML Lyrics",
+  "version": "1.0.0",
+  "author": "Michael Riddle",
+  "repository": "https://github.com/riddlemd/KHost.Plugins.Ttml",
+  "license": "MIT",
+  "support": "https://github.com/riddlemd/KHost.Plugins.Ttml/issues",
+  "description": "Shows the words from a .ttml or .dfxp file beside a song (song.mp3 + song.ttml), word by word when the file has Apple Music-style word timing.",
+  "icon": "chat-quote",
+  "entryAssembly": "KHost.Plugins.Ttml.dll"
+}

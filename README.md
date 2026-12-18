@@ -1,0 +1,64 @@
+# KHost.Plugins.Ttml
+
+[![KHost contracts 1.4](https://img.shields.io/badge/KHost-contracts%201.4-c8372d)](https://github.com/riddlemd/KHost)
+[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+A lyrics-format plugin for [KHost](https://github.com/riddlemd/KHost). It shows the words from a **TTML** file sitting
+beside a song (`song.mp3` + `song.ttml`), lit word by word when the file times its words (Apple Music's lyric files do).
+No catalog, no search, no network: it only reads the file next to the song.
+
+## What it reads
+
+- **`.ttml`** and **`.dfxp`** beside a plain audio or video file, same name. `.ttml` wins when both exist. `.xml` is *not*
+  claimed: KHost asks from the path alone, so the plugin cannot tell TTML from any other XML.
+- A song that has a CD+G picture (an MP3+G pair, a `.cdg`, a `.zip`) is left alone, as are other plugins' containers.
+- **Time expressions:** clock time (`00:01:02.500`, `hh:mm:ss:frames` with `ttp:frameRate`, `ttp:frameRateMultiplier`,
+  `ttp:subFrameRate`), offset time (`12.3s`, `450ms`, `1.5m`, `1h`, `30f`, `9000t` with `ttp:tickRate`), and the two
+  forms Apple writes that the specification doesn't (`1:12.350` and a bare `12.350`).
+- **Containers:** `begin`, `end` and `dur` on `body`, `div`, `p` and `span`, relative to the parent's begin, or to the
+  previous sibling's end under `timeContainer="seq"`. A child never outlasts a parent that states an end.
+  Files marked `itunes:timing` (Apple Music's) write absolute times at every level and are read that way.
+- **Word timing:** a `p` with timed spans is sung span by span. Spans separated by white space are separate words;
+  spans that touch are syllables of one word. A `p` timed only as a line has its words spread across it by length.
+- **`<br/>`** ends a row; each row is shown as a line of its own (a two-line caption becomes two rolling lines).
+- **Singers:** `ttm:agent` on a `p`, `div` or `body` becomes the page's voice, named from the head's `<ttm:agent>`
+  `<ttm:name>` when it has one, else the id (`v1`, `v2`). A song with one unnamed agent gets no voice at all.
+  Several agents on one `p` are joined with ` & `.
+- **Background vocals** (`ttm:role="x-bg"`) are sung in the line, in brackets (not doubled when the file has them).
+- **Encodings:** the byte-order mark, else the XML declaration, else UTF-8, else Latin-1. Files over 1 MB are ignored.
+
+## What it ignores
+
+Regions and positions (`tts:origin`, `tts:extent`, `region`), all styling and colours (the venue theme colours the
+words), `ttp:timeBase` (everything is read as media time), `wallclock()` times, animation (`set`, `animate`),
+translation and romanisation spans (`x-translation`, `x-roman`), a `p` with no timing of its own and no timed spans,
+and `itunes:` metadata beyond the timing mark.
+
+A file that is not TTML, is cut off, has a `DOCTYPE` (no DTD or entity is ever processed, and nothing external is
+fetched), or has nothing timed to sing gives no lyrics; the song plays as it would without the plugin.
+
+## Layout
+
+Two rolling lines, centred, the same as the LRC plugin: each row appears up to four seconds early in the top or bottom
+slot in turn, and goes half a second after its last word. A count-in bar is shown before any silence of eight seconds
+or more.
+
+## Install
+
+By hand: unzip the [release](https://github.com/riddlemd/KHost.Plugins.Ttml/releases/latest) into its own folder under
+KHost's `plugins/` directory, enable it on KHost's Plugins page, and restart KHost. The zip carries `manifest.json`, the
+entry dll and its `.deps.json`, and never a copy of the KHost contract assemblies.
+
+## Build from source
+
+```
+dotnet test
+dotnet build src/KHost.Plugins.Ttml -c Release
+```
+
+The plugin is in `src/KHost.Plugins.Ttml/bin/Release/net10.0/`.
+
+## License
+
+[MIT](LICENSE) © 2026 Michael Riddle
