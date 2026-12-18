@@ -1,8 +1,24 @@
-# KHost.Plugins.Ttml
+<div align="center">
 
-[![KHost contracts 1.6](https://img.shields.io/badge/KHost-contracts%201.6-c8372d)](https://github.com/riddlemd/KHost)
+![KHost.Plugins.Ttml: timed word by word](docs/assets/social-preview.png)
+
+[![KHost 2.6+](https://img.shields.io/badge/KHost-2.6%2B-c8372d)](https://github.com/riddlemd/KHost)
+[![KHost contracts 1.6](https://img.shields.io/badge/KHost-contracts%201.6-2f6f78)](https://github.com/riddlemd/KHost)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
+[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](https://github.com/riddlemd/KHost)
+[![TTML](https://img.shields.io/badge/W3C-TTML-6FA8DC)](https://www.w3.org/TR/ttml2/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+[What it reads](#what-it-reads) ·
+[What it ignores](#what-it-ignores) ·
+[Layout](#layout) ·
+[Install](#install) ·
+[Build from source](#build-from-source) ·
+[License](#license)
+
+</div>
+
+---
 
 A lyrics-format plugin for [KHost](https://github.com/riddlemd/KHost). It shows the words from a **TTML** file sitting
 beside a song (`song.mp3` + `song.ttml`), lit word by word when the file times its words (Apple Music's lyric files do).
