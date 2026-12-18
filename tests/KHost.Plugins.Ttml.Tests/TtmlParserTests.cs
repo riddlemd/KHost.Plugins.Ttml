@@ -489,8 +489,8 @@ public sealed class TtmlParserTests
     public void AppleTimingAttributes_DoNotChangeWhatIsRead()
     {
         // itunes:timing says what the file's author intended; the spans themselves say what is there.
-        var word = Parse(Doc("""<div><p begin="0s" end="2s" itunes:timing="Word"><span begin="0s" end="1s">a</span> <span begin="1s" end="2s">b</span></p></div>"""));
-        var line = Parse(Doc("""<div><p begin="0s" end="2s" itunes:timing="Line">a b</p></div>"""));
+        var word = Parse(Doc("""<div><p begin="0s" end="2s" itunes:timing="Word"><span begin="0s" end="1s">a</span> <span begin="1s" end="2s">b</span></p></div>""", AppleNamespace));
+        var line = Parse(Doc("""<div><p begin="0s" end="2s" itunes:timing="Line">a b</p></div>""", AppleNamespace));
 
         Assert.True(word.HasWordTiming);
         Assert.False(line.HasWordTiming);
@@ -526,10 +526,85 @@ public sealed class TtmlParserTests
     public void AppleFiles_AreReadOnTheSongsOwnClock_NotParentRelative()
     {
         var apple = "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\" itunes:timing=\"Word\"><body><div begin=\"10s\" end=\"20s\"><p begin=\"12s\" end=\"14s\"><span begin=\"12s\" end=\"13s\">a</span></p></div></body></tt>";
-        var plain = apple.Replace(" itunes:timing=\"Word\"", "");
 
         Assert.Equal(12, Parse(apple).Lines[0].StartSeconds, 6);
-        Assert.Equal(34, Parse(plain).Lines[0].StartSeconds, 6); // 10 + 12 + 12: parent-relative, as the specification says
+    }
+
+    // ---- absolute or parent-relative ----
+
+    // AMLL's database writes Apple's absolute times without Apple's itunes:timing mark. Read to the
+    // specification every span would land past its p's end and be cut to nothing.
+    [Fact]
+    public void AbsoluteTimesWithoutAMark_AreReadAbsolute_WhenOnlyThatReadingFits()
+    {
+        var document = Fixture("absolute-times-no-marker.ttml");
+
+        Assert.Equal(["Twinkle, twinkle, little star", "How I wonder what you are", "Up above the world so high"], document.Lines.Select(Text));
+        Assert.Equal([26.65, 33.02, 39.464], document.Lines.Select(l => Math.Round(l.StartSeconds, 3)));
+        Assert.Equal([26.65, 27.025, 27.396], document.Lines[0].Syllables.Take(3).Select(s => s.StartSeconds));
+        Assert.Equal(30.976, document.Lines[0].EndSeconds, 6);
+        Assert.All(document.Lines.SelectMany(l => l.Syllables), s => Assert.True(s.EndSeconds > s.StartSeconds, $"'{s.Text}' has no length"));
+    }
+
+    [Fact]
+    public void RelativeTimes_StayRelative_WhenOnlyThatReadingFits()
+    {
+        var document = Fixture("relative-times.ttml");
+
+        Assert.Equal(["Twinkle, twinkle", "little star", "How I wonder what you are"], document.Lines.Select(Text));
+        Assert.Equal([21.0, 25.0, 30.0], document.Lines.Select(l => l.StartSeconds));
+        Assert.Equal([21.0, 22.0, 23.0, 24.0], document.Lines[0].Syllables.Select(s => s.StartSeconds));
+        Assert.Equal(34, document.Lines[2].EndSeconds, 6);
+    }
+
+    [Fact]
+    public void AbsoluteTimes_InAFileWithNoAppleOrAmllNamespace_AreDetectedToo()
+    {
+        var document = Parse("""<tt xmlns="http://www.w3.org/ns/ttml"><body><div begin="10s" end="20s"><p begin="12s" end="14s"><span begin="12s" end="13s">a</span> <span begin="13s" end="14s">b</span></p></div></body></tt>""");
+
+        Assert.Equal([12.0, 13.0], document.Lines[0].Syllables.Select(s => s.StartSeconds));
+        Assert.Equal([13.0, 14.0], document.Lines[0].Syllables.Select(s => s.EndSeconds));
+    }
+
+    // Apple-style files end a p with its lead words; background vocals often run on past it, and on
+    // the song's own clock nothing says a child stops with its parent.
+    [Fact]
+    public void InAbsoluteTimes_AChildMayRunPastItsParentsEnd()
+    {
+        var document = Parse("""<tt xmlns="http://www.w3.org/ns/ttml" xmlns:amll="http://www.example.com/ns/amll"><body><div begin="50s" end="60s"><p begin="51s" end="55s"><span begin="51s" end="55s">lead</span> <span begin="55.5s" end="58.5s">echo</span></p></div></body></tt>""");
+
+        Assert.Equal([55.0, 58.5], document.Lines[0].Syllables.Select(s => s.EndSeconds));
+    }
+
+    // div at 10 s and a p at 12 s fit either way; the times alone cannot say which is meant.
+    private const string EitherWay = """<div begin="10s"><p begin="12s" end="14s">words</p></div>""";
+
+    [Fact]
+    public void WhenBothReadingsFit_ThePlainSpecificationReadingWins()
+        => Assert.Equal(22, Parse($"""<tt xmlns="http://www.w3.org/ns/ttml"><body>{EitherWay}</body></tt>""").Lines[0].StartSeconds, 6);
+
+    [Theory]
+    [InlineData("xmlns:amll=\"http://www.example.com/ns/amll\"")]
+    [InlineData("xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\"")]
+    public void WhenBothReadingsFit_AnAmllOrAppleNamespace_MeansAbsolute(string declaration)
+        => Assert.Equal(12, Parse($"""<tt xmlns="http://www.w3.org/ns/ttml" {declaration}><body>{EitherWay}</body></tt>""").Lines[0].StartSeconds, 6);
+
+    // A sequence counts from the sibling before, which only the relative reading has.
+    [Fact]
+    public void ASeqContainer_MeansRelative_EvenWithAppleNamespace()
+    {
+        var document = Parse(Doc("""<div timeContainer="seq"><p dur="2s">first</p><p begin="1s" dur="1s">second</p></div>""", AppleNamespace));
+
+        Assert.Equal([0.0, 3.0], document.Lines.Select(l => l.StartSeconds));
+    }
+
+    // AMLL's own tool writes only absolute times, so its namespace settles it even against the times.
+    [Fact]
+    public void AnAmllNamespace_MeansAbsolute_EvenWhereRelativeWouldFitBetter()
+    {
+        var document = Parse("""<tt xmlns="http://www.w3.org/ns/ttml" xmlns:amll="http://www.example.com/ns/amll"><body><div begin="10s" end="20s"><p begin="1s" end="3s">words</p></div></body></tt>""");
+
+        Assert.Equal(1, document.Lines[0].StartSeconds, 6);
     }
 
     // ---- unusable input ----

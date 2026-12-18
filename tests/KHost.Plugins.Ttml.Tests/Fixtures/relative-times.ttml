@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tt xml:lang="en" xmlns="http://www.w3.org/ns/ttml" xmlns:tts="http://www.w3.org/ns/ttml#styling">
+  <body>
+    <div begin="20s" end="40s">
+      <p begin="1s" end="4s"><span begin="0s" end="1s">Twin</span><span begin="1s" end="2s">kle,</span> <span begin="2s" end="3s">twin</span><span begin="3s" end="3.5s">kle</span></p>
+      <p begin="5s" end="8s"><span begin="0s" end="1s">lit</span><span begin="1s" end="2s">tle</span> <span begin="2s" end="3s">star</span></p>
+      <p begin="10s" end="14s">How I wonder what you are</p>
+    </div>
+  </body>
+</tt>

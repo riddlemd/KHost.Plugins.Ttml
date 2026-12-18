@@ -20,7 +20,16 @@ Needs KHost 2.6.0 or later (contracts 1.6.0).
   forms Apple writes that the specification doesn't (`1:12.350` and a bare `12.350`).
 - **Containers:** `begin`, `end` and `dur` on `body`, `div`, `p` and `span`, relative to the parent's begin, or to the
   previous sibling's end under `timeContainer="seq"`. A child never outlasts a parent that states an end.
-  Files marked `itunes:timing` (Apple Music's) write absolute times at every level and are read that way.
+- **Absolute times:** Apple Music's files, and the AMLL database's built like them, write every time on the song's own
+  clock instead, at every level, and a child may run past its parent's end (background vocals often do). A file is read
+  that way when:
+  - its root carries `itunes:timing`, or declares the AMLL tool's namespace (`http://www.example.com/ns/amll`); else
+  - its times fit only that way: every element with a time of its own is checked against its parent both ways (a begin
+    before the parent's, or a begin or end past an end the parent states, is a misfit) and the reading with fewer
+    misfits wins. Apple-style times read relative put each word past its line's end; relative times read absolute put a
+    child before its parent.
+  - A tie goes to the specification, unless the root declares Apple's namespace (`http://music.apple.com/...`). A file
+    with a `timeContainer="seq"` anywhere is always read relative.
 - **Word timing:** a `p` with timed spans is sung span by span. Spans separated by white space are separate words;
   spans that touch are syllables of one word. A `p` timed only as a line has its words spread across it by length.
 - **`<br/>`** ends a row; each row is shown as a line of its own (a two-line caption becomes two rolling lines).

@@ -24,11 +24,13 @@ internal sealed record TtmlDocument(IReadOnlyList<TtmlLine> Lines, bool HasWordT
 /// <summary>Reads W3C TTML (and its older DFXP name), including Apple Music's word-timed files.</summary>
 /// <remarks>
 /// <list type="bullet">
-/// <item>Files marked <c>itunes:timing</c> (Apple Music's) carry absolute times throughout and
-/// are read that way. Otherwise timing follows the specification's containers: a child's <c>begin</c> and <c>end</c> are
+/// <item>Timing follows the specification's containers: a child's <c>begin</c> and <c>end</c> are
 /// relative to its parent's begin (<c>par</c>, the default) or to the end of the sibling before it
 /// (<c>timeContainer="seq"</c>); <c>dur</c> gives an end from a begin; an element with no end
-/// ends with its last child; a child never outlasts a parent that states an end.</item>
+/// ends with its last child; a child never outlasts a parent that states an end. Apple Music's
+/// files, and the AMLL database's built like them, write absolute times at every level instead,
+/// each element's standing on its own (a child may run past its parent's end);
+/// <see cref="ReadsAbsolute"/> says how a document is told apart.</item>
 /// <item>A <c>p</c> with timed spans is sung word by word (or syllable by syllable); one without
 /// has its words spread across its own time by length. Spans separated by white space are
 /// separate words, spans touching each other are parts of one word.</item>
@@ -127,16 +129,71 @@ internal static partial class TtmlParser
         var clock = TtmlTime.ClockOf(root);
         var agents = AgentNames(root);
 
-        // Apple Music marks its files with itunes:timing, and writes every time on the song's own
-        // clock, even inside a div or p that has a begin: read to the specification those would
-        // all land late by their parents' begins.
-        var absolute = root.Attributes().Any(a => a.Name.LocalName == "timing" && a.Name.NamespaceName.Contains("music.apple.com", StringComparison.OrdinalIgnoreCase));
-
         var paragraphs = new List<Paragraph>();
         if (root.Elements().FirstOrDefault(e => e.Name.LocalName == "body") is { } body)
-            Collect(Resolve(body, 0, null, null, clock, absolute, 0), null, agents, paragraphs);
+            Collect(ResolveBody(root, body, clock), null, agents, paragraphs);
 
         return Finish(paragraphs);
+    }
+
+    // ---- Absolute or parent-relative ----------------------------------------------------
+
+    private const string AppleNamespace = "music.apple.com";
+
+    /// <summary>The AMLL TTML tool's namespace (<c>http://www.example.com/ns/amll</c>).</summary>
+    private const string AmllNamespace = "/ns/amll";
+
+    /// <summary>Rounding in the files' millisecond times, never a misfit.</summary>
+    private const double FitTolerance = 0.001;
+
+    /// <summary>How many timed elements fall outside their parent when read one way.</summary>
+    private sealed class Fit
+    {
+        public int Misfits { get; set; }
+    }
+
+    /// <summary>The body with its times read the way the document means them.</summary>
+    private static Node ResolveBody(XElement root, XElement body, TtmlClock clock)
+    {
+        if (Marked(root)) return Resolve(body, 0, null, null, clock, absolute: true, 0, new Fit());
+
+        var asRelative = new Fit();
+        var asAbsolute = new Fit();
+        var relative = Resolve(body, 0, null, null, clock, absolute: false, 0, asRelative);
+        var absolute = Resolve(body, 0, null, null, clock, absolute: true, 0, asAbsolute);
+
+        return ReadsAbsolute(root, body, asRelative.Misfits, asAbsolute.Misfits) ? absolute : relative;
+    }
+
+    /// <summary>Apple's <c>itunes:timing</c> on the root, or the AMLL tool's namespace: writers known
+    /// to put every time on the song's own clock.</summary>
+    private static bool Marked(XElement root)
+        => root.Attributes().Any(a =>
+            (a.Name.LocalName == "timing" && a.Name.NamespaceName.Contains(AppleNamespace, StringComparison.OrdinalIgnoreCase))
+            || (a.IsNamespaceDeclaration && a.Value.Contains(AmllNamespace, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>Whether a document without a mark writes its times on the song's own clock rather than
+    /// relative to each parent's begin, as the specification has them.</summary>
+    /// <remarks>
+    /// The times say which: read the wrong way, children fall outside their parents. Apple-style
+    /// times read relative land each span past its <c>p</c>'s end (a span at 26.6 s in a <c>p</c>
+    /// from 26.6 s would be at 53.3 s) and are cut to nothing; relative times read absolute put a
+    /// child before its parent's begin. So each element that has a time of its own is checked
+    /// against its parent both ways (begin before the parent's, or begin or end past an end the
+    /// parent states), and the reading with fewer misfits wins.
+    /// <list type="bullet">
+    /// <item>A tie (nothing nested under a parent with a begin, or every time fits both ways) goes
+    /// to the specification, unless the root declares Apple's namespace.</item>
+    /// <item>A <c>timeContainer="seq"</c> anywhere means relative: a sequence counts from the
+    /// sibling before, which only a relative reading has.</item>
+    /// </list>
+    /// </remarks>
+    private static bool ReadsAbsolute(XElement root, XElement body, int relativeMisfits, int absoluteMisfits)
+    {
+        if (body.DescendantsAndSelf().Any(e => Plain(e, "timeContainer") == "seq")) return false;
+        if (absoluteMisfits != relativeMisfits) return absoluteMisfits < relativeMisfits;
+
+        return root.Attributes().Any(a => a.IsNamespaceDeclaration && a.Value.Contains(AppleNamespace, StringComparison.OrdinalIgnoreCase));
     }
 
     // ---- Timing -------------------------------------------------------------------------
@@ -161,7 +218,8 @@ internal static partial class TtmlParser
     /// <summary>Resolves <paramref name="element"/> against its parent: <paramref name="parentBegin"/>
     /// and <paramref name="parentEnd"/> are the parent's, and <paramref name="after"/> is where the
     /// element's times count from when the parent is a <c>seq</c> (the previous sibling's end).</summary>
-    private static Node Resolve(XElement element, double parentBegin, double? parentEnd, double? after, TtmlClock clock, bool absolute, int depth)
+    /// <param name="fit">Counts the elements whose own times fall outside the parent's.</param>
+    private static Node Resolve(XElement element, double parentBegin, double? parentEnd, double? after, TtmlClock clock, bool absolute, int depth, Fit fit)
     {
         var node = new Node(element);
         var from = absolute ? 0 : after ?? parentBegin;
@@ -176,8 +234,15 @@ internal static partial class TtmlParser
         double? explicitEnd = null;
         if (hasEnd) explicitEnd = from + end;
         if (hasDur) explicitEnd = explicitEnd is { } e ? Math.Min(e, node.Begin + dur) : node.Begin + dur;
-        // A child is only on while its parent is.
-        if (explicitEnd is { } x && parentEnd is { } p) explicitEnd = Math.Min(x, p);
+
+        if (node.Own && (node.Begin < parentBegin - FitTolerance
+                || parentEnd is { } stated && (node.Begin > stated + FitTolerance || explicitEnd > stated + FitTolerance)))
+            fit.Misfits++;
+
+        // A child is only on while its parent is, as the specification has it. On the song's own
+        // clock each element's times stand alone: Apple-style files end a p with its lead words and
+        // let background vocals run on past it.
+        if (!absolute && explicitEnd is { } x && parentEnd is { } p) explicitEnd = Math.Min(x, p);
         if (explicitEnd is { } y) explicitEnd = Math.Max(y, node.Begin);
 
         var seq = Plain(element, "timeContainer") == "seq";
@@ -201,7 +266,7 @@ internal static partial class TtmlParser
                     break;
 
                 case "div" or "p" or "span":
-                    var childNode = Resolve(c, node.Begin, explicitEnd, seq ? previousEnd ?? node.Begin : null, clock, absolute, depth + 1);
+                    var childNode = Resolve(c, node.Begin, explicitEnd, seq ? previousEnd ?? node.Begin : null, clock, absolute, depth + 1, fit);
                     node.Content.Add(childNode);
 
                     previousEnd = childNode.End ?? childNode.Begin;
